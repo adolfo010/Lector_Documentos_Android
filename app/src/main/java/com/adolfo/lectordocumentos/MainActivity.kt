@@ -248,23 +248,42 @@ private fun extractOffice(input: java.io.InputStream?, ext: String): List<String
             val sharedData = entries["xl/sharedStrings.xml"]
             val shared = sharedData?.let { texts(it, "si") } ?: emptyList()
             val out = mutableListOf<String>()
-            val sheets = entries.keys.filter { it.startsWith("xl/worksheets/sheet") }.sortedBy { it.substringAfter("sheet").substringBefore(".xml").toIntOrNull() ?: 0 }
-            for (sheet in sheets) {
+            val sheets = entries.keys.filter { it.startsWith("xl/worksheets/sheet") }
+                .sortedBy { it.substringAfter("sheet").substringBefore(".xml").toIntOrNull() ?: 0 }
+            for ((sheetIndex, sheet) in sheets.withIndex()) {
+                out.add("— Hoja ${sheetIndex + 1} —")
                 val data = entries[sheet] ?: continue
                 val parser = Xml.newPullParser(); parser.setInput(ByteArrayInputStream(data), "UTF-8")
-                var event = parser.eventType; var cellType = ""; var cellValue = ""; var inValue = false
-                val row = mutableListOf<String>(); var rowActive = false
+                var event = parser.eventType
+                var cellType = ""; var cellValue = ""; var cellColumn = 0; var inValue = false
+                var rowNumber = 0; val row = mutableMapOf<Int, String>(); var rowActive = false
+                fun columnIndex(ref: String): Int {
+                    var result = 0
+                    for (ch in ref.takeWhile { it.isLetter() }.uppercase()) {
+                        result = result * 26 + (ch.code - 'A'.code + 1)
+                    }
+                    return (result - 1).coerceAtLeast(0)
+                }
                 while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && parser.name == "row") { row.clear(); rowActive = true }
-                    else if (event == XmlPullParser.START_TAG && parser.name == "c") { cellType = parser.getAttributeValue(null, "t") ?: ""; cellValue = "" }
-                    else if (event == XmlPullParser.START_TAG && (parser.name == "v" || parser.name == "t")) inValue = true
+                    if (event == XmlPullParser.START_TAG && parser.name == "row") {
+                        row.clear(); rowActive = true
+                        rowNumber = parser.getAttributeValue(null, "r")?.toIntOrNull() ?: (rowNumber + 1)
+                    } else if (event == XmlPullParser.START_TAG && parser.name == "c") {
+                        cellType = parser.getAttributeValue(null, "t") ?: ""
+                        val ref = parser.getAttributeValue(null, "r") ?: ""
+                        cellColumn = columnIndex(ref); cellValue = ""
+                    } else if (event == XmlPullParser.START_TAG && (parser.name == "v" || parser.name == "t")) inValue = true
                     else if (event == XmlPullParser.TEXT && inValue) cellValue += parser.text
                     else if (event == XmlPullParser.END_TAG && (parser.name == "v" || parser.name == "t")) inValue = false
                     else if (event == XmlPullParser.END_TAG && parser.name == "c") {
-                        val value = if (cellType == "s") shared.getOrNull(cellValue.toIntOrNull() ?: -1) ?: "" else cellValue.trim()
-                        row.add(value)
+                        val value = if (cellType == "s") shared.getOrNull(cellValue.toIntOrNull() ?: -1) ?: ""
+                            else cellValue.trim()
+                        row[cellColumn] = value
                     } else if (event == XmlPullParser.END_TAG && parser.name == "row" && rowActive) {
-                        if (row.any { it.isNotBlank() }) out.add(row.joinToString("   |   "))
+                        if (row.values.any { it.isNotBlank() }) {
+                            val maxCol = row.keys.maxOrNull() ?: 0
+                            out.add(rowNumber.toString() + "  |  " + (0..maxCol).joinToString("  |  ") { row[it] ?: "" })
+                        }
                         rowActive = false
                     }
                     event = parser.next()
