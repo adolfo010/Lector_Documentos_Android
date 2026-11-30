@@ -86,7 +86,7 @@ private fun ReaderScreen(incoming: Uri?, clearIncoming: () -> Unit) {
             when (ext) {
                 "pdf" -> {
                     val pair = withContext(Dispatchers.IO) {
-                        val fd = context.contentResolver.openFileDescriptor(file, "r") ?: error("No se pudo abrir el PDF")
+                        val fd = context.contentResolver.openFileDescriptor(file, "r") ?: throw IllegalStateException("No se pudo abrir el PDF")
                         try { fd to PdfRenderer(fd) } catch (e: Exception) { fd.close(); throw e }
                     }
                     descriptor = pair.first; renderer = pair.second; pageCount = pair.second.pageCount
