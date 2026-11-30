@@ -192,59 +192,97 @@ private fun displayName(context: android.content.Context, uri: Uri): String {
 // Lee texto de DOCX, XLSX y PPTX (paquetes Office Open XML)
 private fun extractOffice(input: java.io.InputStream?, ext: String): List<String> {
     if (input == null) throw IllegalStateException("No se pudo acceder al archivo")
-    val xmlFiles = mutableListOf<Pair<String, ByteArray>>()
+    val entries = mutableMapOf<String, ByteArray>()
     ZipInputStream(input).use { zip ->
         var entry = zip.nextEntry
         while (entry != null) {
-            val p = entry.name
-            val wanted = p == "word/document.xml" || p == "xl/sharedStrings.xml" ||
-                p.startsWith("xl/worksheets/sheet") || p.startsWith("ppt/slides/slide")
-            if (!entry.isDirectory && p.endsWith(".xml") && wanted) xmlFiles.add(p to zip.readBytes())
+            val path = entry.name
+            if (!entry.isDirectory && path.endsWith(".xml") &&
+                (path == "word/document.xml" || path == "xl/sharedStrings.xml" ||
+                 path.startsWith("xl/worksheets/sheet") || path.startsWith("ppt/slides/slide"))) {
+                entries[path] = zip.readBytes()
+            }
             zip.closeEntry()
             entry = zip.nextEntry
         }
     }
-    val result = mutableListOf<String>()
-    val shared = mutableListOf<String>()
-    for ((path, data) in xmlFiles.sortedBy { it.first }) {
+    fun texts(data: ByteArray, tag: String = "t"): List<String> {
         val parser = Xml.newPullParser()
         parser.setInput(ByteArrayInputStream(data), "UTF-8")
+        val out = mutableListOf<String>()
+        var inTag = false
+        var builder = StringBuilder()
         var event = parser.eventType
-        val row = StringBuilder()
-        var inCell = false
-        var cellType = ""
-        var cellValue = ""
-        val isShared = path == "xl/sharedStrings.xml"
         while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG) {
-                if (parser.name == "row") row.clear()
-                if (parser.name == "c") {
-                    inCell = true
-                    cellType = parser.getAttributeValue(null, "t") ?: ""
-                    cellValue = ""
-                }
-            } else if (event == XmlPullParser.TEXT) {
-                val value = parser.text.trim()
-                if (value.isNotEmpty()) {
-                    when {
-                        isShared -> shared.add(value)
-                        path.startsWith("xl/worksheets/") && inCell -> cellValue = value
-                        else -> result.add(value)
-                    }
-                }
-            } else if (event == XmlPullParser.END_TAG) {
-                if (parser.name == "c") {
-                    val value = if (cellType == "s") shared.getOrNull(cellValue.toIntOrNull() ?: -1) ?: cellValue else cellValue
-                    if (value.isNotBlank()) { if (row.isNotEmpty()) row.append("   |   "); row.append(value) }
-                    inCell = false
-                }
-                if (parser.name == "row" && row.isNotEmpty()) result.add(row.toString())
+            if (event == XmlPullParser.START_TAG && parser.name == tag) { inTag = true; builder.clear() }
+            else if (event == XmlPullParser.TEXT && inTag) builder.append(parser.text)
+            else if (event == XmlPullParser.END_TAG && parser.name == tag && inTag) {
+                val value = builder.toString().trim()
+                if (value.isNotEmpty()) out.add(value)
+                inTag = false
             }
             event = parser.next()
         }
-        if (path.startsWith("ppt/slides/")) result.add(0, "— " + path.substringAfterLast('/').removeSuffix(".xml").replace("slide", "Diapositiva ") + " —")
+        return out
     }
-    return result
+    fun numericSlide(path: String) = path.substringAfterLast("slide").substringBefore(".xml").toIntOrNull() ?: 0
+    when (ext) {
+        "docx" -> {
+            val data = entries["word/document.xml"] ?: return emptyList()
+            val parser = Xml.newPullParser(); parser.setInput(ByteArrayInputStream(data), "UTF-8")
+            val out = mutableListOf<String>(); val para = StringBuilder()
+            var inText = false; var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.name == "p") para.clear()
+                if (event == XmlPullParser.START_TAG && parser.name == "t") inText = true
+                else if (event == XmlPullParser.TEXT && inText) para.append(parser.text)
+                else if (event == XmlPullParser.END_TAG && parser.name == "t") inText = false
+                else if (event == XmlPullParser.END_TAG && parser.name == "p") {
+                    val s = para.toString().trim(); if (s.isNotEmpty()) out.add(s)
+                }
+                event = parser.next()
+            }
+            return out
+        }
+        "xlsx" -> {
+            val sharedData = entries["xl/sharedStrings.xml"]
+            val shared = sharedData?.let { texts(it, "si") } ?: emptyList()
+            val out = mutableListOf<String>()
+            val sheets = entries.keys.filter { it.startsWith("xl/worksheets/sheet") }.sortedBy { it.substringAfter("sheet").substringBefore(".xml").toIntOrNull() ?: 0 }
+            for (sheet in sheets) {
+                val data = entries[sheet] ?: continue
+                val parser = Xml.newPullParser(); parser.setInput(ByteArrayInputStream(data), "UTF-8")
+                var event = parser.eventType; var cellType = ""; var cellValue = ""; var inValue = false
+                val row = mutableListOf<String>(); var rowActive = false
+                while (event != XmlPullParser.END_DOCUMENT) {
+                    if (event == XmlPullParser.START_TAG && parser.name == "row") { row.clear(); rowActive = true }
+                    else if (event == XmlPullParser.START_TAG && parser.name == "c") { cellType = parser.getAttributeValue(null, "t") ?: ""; cellValue = "" }
+                    else if (event == XmlPullParser.START_TAG && (parser.name == "v" || parser.name == "t")) inValue = true
+                    else if (event == XmlPullParser.TEXT && inValue) cellValue += parser.text
+                    else if (event == XmlPullParser.END_TAG && (parser.name == "v" || parser.name == "t")) inValue = false
+                    else if (event == XmlPullParser.END_TAG && parser.name == "c") {
+                        val value = if (cellType == "s") shared.getOrNull(cellValue.toIntOrNull() ?: -1) ?: "" else cellValue.trim()
+                        row.add(value)
+                    } else if (event == XmlPullParser.END_TAG && parser.name == "row" && rowActive) {
+                        if (row.any { it.isNotBlank() }) out.add(row.joinToString("   |   "))
+                        rowActive = false
+                    }
+                    event = parser.next()
+                }
+            }
+            return out
+        }
+        "pptx" -> {
+            val slides = entries.keys.filter { it.startsWith("ppt/slides/slide") }.sortedBy { numericSlide(it) }
+            val out = mutableListOf<String>()
+            for (slide in slides) {
+                out.add("— Diapositiva ${numericSlide(slide)} —")
+                entries[slide]?.let { out.addAll(texts(it).filter { s -> s.isNotBlank() }) }
+            }
+            return out
+        }
+    }
+    return emptyList()
 }
 
 // Tarjeta de formato de archivo
