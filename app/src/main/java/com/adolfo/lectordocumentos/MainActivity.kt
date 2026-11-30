@@ -46,13 +46,13 @@ class MainActivity : ComponentActivity() {
     private var incoming by mutableStateOf<Uri?>(null)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        incoming = intent?.data ?: intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        incoming = intent?.data ?: intent?.clipData?.getItemAt(0)?.uri ?: intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         setContent { ReaderScreen(incoming) { incoming = null } }
     }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        incoming = intent.data ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        incoming = intent.data ?: intent.clipData?.getItemAt(0)?.uri ?: intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
     }
 }
 
